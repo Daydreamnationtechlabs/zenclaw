@@ -59,10 +59,25 @@ order shown. Set `memorySearch.provider` to override.
 OpenClaw indexes `MEMORY.md` and `memory/*.md` into chunks (~400 tokens with
 80-token overlap) and stores them in a per-agent SQLite database.
 
+By default, the builtin engine treats workspace memory as a three-layer
+hierarchy:
+
+- Layer 1: `MEMORY.md` routing summary
+- Layer 2: durable files under `memory/topics/` plus legacy daily notes under `memory/`
+- Layer 3: session transcripts when session memory is enabled
+
+Lookup behavior follows that hierarchy:
+
+- Layer 1 is searched first so routing notes can point to the right topic files.
+- Layer 2 is the main durable store for facts, projects, and daily notes.
+- Layer 3 transcripts are searched only as fallback by default, or when the caller explicitly asks for transcript scope.
+
 - **Index location:** `~/.openclaw/memory/<agentId>.sqlite`
 - **File watching:** changes to memory files trigger a debounced reindex (1.5s).
 - **Auto-reindex:** when the embedding provider, model, or chunking config
   changes, the entire index is rebuilt automatically.
+- **Hierarchy-aware reindex:** changing memory hierarchy paths also triggers a
+  full reindex so layer tags stay correct.
 - **Reindex on demand:** `openclaw memory index --force`
 
 <Info>

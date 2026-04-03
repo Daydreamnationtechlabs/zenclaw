@@ -200,6 +200,51 @@ duplicate.
 
 ---
 
+## Hierarchy and routing
+
+The builtin memory engine now supports a three-layer hierarchy:
+
+- Layer 1: routing summary file, loaded first
+- Layer 2: durable topic and daily note files, fetched on demand
+- Layer 3: session transcripts, searched only as fallback by default
+
+All hierarchy settings live under `memorySearch.hierarchy`:
+
+| Key                                 | Type       | Default           | Description                                                            |
+| ----------------------------------- | ---------- | ----------------- | ---------------------------------------------------------------------- |
+| `hierarchy.layer1Path`              | `string`   | `"MEMORY.md"`     | Routing/index file for evergreen summaries                             |
+| `hierarchy.layer2Dir`               | `string`   | `"memory/topics"` | Preferred topic-note directory for durable notes                       |
+| `hierarchy.legacyDailyDir`          | `string`   | `"memory"`        | Legacy daily-note directory that remains readable during migration     |
+| `hierarchy.transcriptsFallbackOnly` | `boolean`  | `true`            | Keep transcript search as fallback-only unless the caller opts in      |
+| `hierarchy.recencyTerms`            | `string[]` | built-in list     | Query phrases that bias retrieval toward transcripts                   |
+| `hierarchy.consolidationEnabled`    | `boolean`  | `true`            | Allow flush flows to promote evergreen summaries into the Layer 1 file |
+
+```json5
+{
+  agents: {
+    defaults: {
+      memorySearch: {
+        hierarchy: {
+          layer1Path: "MEMORY.md",
+          layer2Dir: "memory/topics",
+          legacyDailyDir: "memory",
+          transcriptsFallbackOnly: true,
+          consolidationEnabled: true,
+        },
+      },
+    },
+  },
+}
+```
+
+Migration behavior:
+
+- Existing `MEMORY.md` and `memory/YYYY-MM-DD.md` files remain readable.
+- If you add a custom Layer 1 or Layer 2 path, the builtin indexer also keeps scanning the legacy daily-note directory unless you move it explicitly.
+- Status output and `memory_search` results expose layer metadata so you can confirm what the index is using.
+
+---
+
 ## Multimodal memory (Gemini)
 
 Index images and audio alongside Markdown using Gemini Embedding 2:

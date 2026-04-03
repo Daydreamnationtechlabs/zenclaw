@@ -285,8 +285,9 @@ As of `2026.1.10`, OpenClaw also suppresses **draft/typing streaming** when a pa
 ## Pre-compaction "memory flush" (implemented)
 
 Goal: before auto-compaction happens, run a silent agentic turn that writes durable
-state to disk (e.g. `memory/YYYY-MM-DD.md` in the agent workspace) so compaction can’t
-erase critical context.
+state to disk (for example `memory/YYYY-MM-DD.md`, and optionally promotes an
+evergreen routing summary into `MEMORY.md`) so compaction can’t erase critical
+context.
 
 OpenClaw uses the **pre-threshold flush** approach:
 
@@ -308,6 +309,12 @@ Notes:
 - The flush runs once per compaction cycle (tracked in `sessions.json`).
 - The flush runs only for embedded Pi sessions (CLI backends skip it).
 - The flush is skipped when the session workspace is read-only (`workspaceAccess: "ro"` or `"none"`).
+- The flush verifies that at least one canonical memory target was actually
+  touched on disk before marking the flush successful.
+- By default, detailed notes append to the Layer 2 daily file and only promoted
+  evergreen summaries append to Layer 1 (`MEMORY.md`).
+- `memorySearch.hierarchy.consolidationEnabled: false` disables the Layer 1
+  promotion target and keeps the flush strictly append-only to the daily file.
 - See [Memory](/concepts/memory) for the workspace file layout and write patterns.
 
 Pi also exposes a `session_before_compact` hook in the extension API, but OpenClaw’s
