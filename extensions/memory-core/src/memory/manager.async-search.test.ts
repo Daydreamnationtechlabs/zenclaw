@@ -62,7 +62,7 @@ describe("memory search async sync", () => {
     await fs.rm(workspaceDir, { recursive: true, force: true });
   });
 
-  it("does not await sync when searching", async () => {
+  it("awaits search sync when the index is dirty", async () => {
     const cfg = buildConfig();
     manager = await createMemoryManagerOrThrow(cfg);
 
@@ -76,15 +76,24 @@ describe("memory search async sync", () => {
       (manager as unknown as { syncing: Promise<void> | null }).syncing = pending;
       return pending;
     });
+    (manager as unknown as { dirty: boolean }).dirty = true;
     (manager as unknown as { sync: () => Promise<void> }).sync = syncMock;
 
     const activeManager = manager;
     if (!activeManager) {
       throw new Error("manager missing");
     }
-    await activeManager.search("hello");
+    let resolved = false;
+    const searchPromise = activeManager.search("hello").then(() => {
+      resolved = true;
+    });
+
     expect(syncMock).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+
     releaseSync();
+    await searchPromise;
     await vi.waitFor(() => {
       expect((manager as unknown as { syncing: Promise<void> | null }).syncing).toBeNull();
     });
@@ -106,7 +115,7 @@ describe("memory search async sync", () => {
     (manager as unknown as { dirty: boolean }).dirty = true;
     (manager as unknown as { sync: () => Promise<void> }).sync = syncMock;
 
-    await manager.search("hello");
+    const searchPromise = manager.search("hello");
     await vi.waitFor(() => {
       expect((manager as unknown as { syncing: Promise<void> | null }).syncing).toBe(pendingSync);
     });
@@ -120,6 +129,7 @@ describe("memory search async sync", () => {
     expect(closed).toBe(false);
 
     releaseSync();
+    await searchPromise;
     await closePromise;
     manager = null;
   });

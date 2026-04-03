@@ -716,6 +716,7 @@ export abstract class MemoryManagerSyncOps {
       this.workspaceDir,
       this.settings.extraPaths,
       this.settings.multimodal,
+      this.settings.hierarchy,
     );
     const fileEntries = (
       await runWithConcurrency(
@@ -1375,6 +1376,13 @@ export abstract class MemoryManagerSyncOps {
     return hashText(
       JSON.stringify({
         extraPaths,
+        hierarchy: {
+          layer1Path: this.settings.hierarchy.layer1Path,
+          layer2Dir: this.settings.hierarchy.layer2Dir,
+          legacyDailyDir: this.settings.hierarchy.legacyDailyDir,
+          layer3Source: this.settings.hierarchy.layer3Source,
+          transcriptsFallbackOnly: this.settings.hierarchy.transcriptsFallbackOnly,
+        },
         multimodal: {
           enabled: this.settings.multimodal.enabled,
           modalities: [...this.settings.multimodal.modalities].toSorted(),

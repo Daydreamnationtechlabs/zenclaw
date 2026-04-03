@@ -1,4 +1,6 @@
 export type MemorySource = "memory" | "sessions";
+export type MemoryLayer = "layer1" | "layer2" | "layer3";
+export type MemorySearchScope = "auto" | "all" | "transcripts";
 
 export type MemorySearchResult = {
   path: string;
@@ -7,6 +9,7 @@ export type MemorySearchResult = {
   score: number;
   snippet: string;
   source: MemorySource;
+  layer?: MemoryLayer;
   citation?: string;
 };
 
@@ -34,6 +37,14 @@ export type MemoryProviderStatus = {
   extraPaths?: string[];
   sources?: MemorySource[];
   sourceCounts?: Array<{ source: MemorySource; files: number; chunks: number }>;
+  layerCounts?: Array<{ layer: MemoryLayer; files: number; chunks: number }>;
+  hierarchy?: {
+    layer1Path: string;
+    layer2Dir: string;
+    legacyDailyDir: string;
+    layer3Source: MemorySource | null;
+    transcriptsFallbackOnly: boolean;
+  };
   cache?: { enabled: boolean; entries?: number; maxEntries?: number };
   fts?: { enabled: boolean; available: boolean; error?: string };
   fallback?: { from: string; reason?: string };
@@ -61,7 +72,12 @@ export type MemoryProviderStatus = {
 export interface MemorySearchManager {
   search(
     query: string,
-    opts?: { maxResults?: number; minScore?: number; sessionKey?: string },
+    opts?: {
+      maxResults?: number;
+      minScore?: number;
+      sessionKey?: string;
+      scope?: MemorySearchScope;
+    },
   ): Promise<MemorySearchResult[]>;
   readFile(params: {
     relPath: string;

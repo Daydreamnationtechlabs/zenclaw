@@ -21,7 +21,7 @@ describe("buildPromptSection", () => {
     });
     expect(result[0]).toBe("## Memory Recall");
     expect(result[1]).toContain("run memory_search");
-    expect(result[1]).toContain("then use memory_get");
+    expect(result[1].toLowerCase()).toContain("then use memory_get");
     expect(result).toContain(
       "Citations: include Source: <path#line> when it helps the user verify memory snippets.",
     );
@@ -178,5 +178,52 @@ describe("buildMemoryFlushPlan", () => {
     expect(DEFAULT_MEMORY_FLUSH_PROMPT).toContain("do not overwrite");
     expect(DEFAULT_MEMORY_FLUSH_PROMPT).toContain("timestamped variant");
     expect(DEFAULT_MEMORY_FLUSH_PROMPT).toContain("YYYY-MM-DD.md");
+  });
+
+  it("uses hierarchy paths for flush targets and promotion hints", () => {
+    const plan = buildMemoryFlushPlan({
+      cfg: {
+        agents: {
+          defaults: {
+            memorySearch: {
+              hierarchy: {
+                layer1Path: "notes/ROUTING.md",
+                legacyDailyDir: "notes/daily",
+              },
+            },
+          },
+        },
+      } as OpenClawConfig,
+      nowMs: Date.UTC(2026, 1, 16, 15, 0, 0),
+    });
+
+    expect(plan?.relativePath).toBe("notes/daily/2026-02-16.md");
+    expect(plan?.writeTargets).toEqual([
+      { layer: "layer2", relativePath: "notes/daily/2026-02-16.md" },
+      { layer: "layer1", relativePath: "notes/ROUTING.md" },
+    ]);
+    expect(plan?.prompt).toContain("notes/daily/2026-02-16.md");
+    expect(plan?.prompt).toContain("notes/ROUTING.md");
+  });
+
+  it("skips layer1 promotion targets when consolidation is disabled", () => {
+    const plan = buildMemoryFlushPlan({
+      cfg: {
+        agents: {
+          defaults: {
+            memorySearch: {
+              hierarchy: {
+                consolidationEnabled: false,
+              },
+            },
+          },
+        },
+      } as OpenClawConfig,
+      nowMs: Date.UTC(2026, 1, 16, 15, 0, 0),
+    });
+
+    expect(plan?.writeTargets).toEqual([{ layer: "layer2", relativePath: "memory/2026-02-16.md" }]);
+    expect(plan?.prompt).not.toContain("Only append to MEMORY.md");
+    expect(plan?.systemPrompt).not.toContain("Only append to MEMORY.md");
   });
 });

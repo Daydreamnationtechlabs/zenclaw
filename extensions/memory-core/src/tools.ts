@@ -30,7 +30,7 @@ export function createMemorySearchTool(options: {
     label: "Memory Search",
     name: "memory_search",
     description:
-      "Mandatory recall step: semantically search MEMORY.md + memory/*.md (and optional session transcripts) before answering questions about prior work, decisions, dates, people, preferences, or todos; returns top snippets with path + lines. If response has disabled=true, memory retrieval is unavailable and should be surfaced to the user.",
+      "Mandatory recall step: search the 3-layer memory hierarchy before answering questions about prior work, decisions, dates, people, preferences, or todos. Layer 1 routes through MEMORY.md, Layer 2 searches durable topic notes, and Layer 3 transcript recall is fallback-only unless scope='transcripts'. If response has disabled=true, memory retrieval is unavailable and should be surfaced to the user.",
     parameters: MemorySearchSchema,
     execute:
       ({ cfg, agentId }) =>
@@ -38,6 +38,11 @@ export function createMemorySearchTool(options: {
         const query = readStringParam(params, "query", { required: true });
         const maxResults = readNumberParam(params, "maxResults");
         const minScore = readNumberParam(params, "minScore");
+        const rawScope = readStringParam(params, "scope");
+        const scope =
+          rawScope === "all" || rawScope === "transcripts" || rawScope === "auto"
+            ? rawScope
+            : undefined;
         const { resolveMemoryBackendConfig } = await loadMemoryToolRuntime();
         const memory = await getMemoryManagerContext({ cfg, agentId });
         if ("error" in memory) {
@@ -53,6 +58,7 @@ export function createMemorySearchTool(options: {
             maxResults,
             minScore,
             sessionKey: options.agentSessionKey,
+            scope,
           });
           const status = memory.manager.status();
           const decorated = decorateCitations(rawResults, includeCitations);
@@ -69,6 +75,13 @@ export function createMemorySearchTool(options: {
             fallback: status.fallback,
             citations: citationsMode,
             mode: searchMode,
+            scope: scope ?? "auto",
+            searchedLayers:
+              scope === "transcripts"
+                ? ["layer3"]
+                : status.hierarchy?.transcriptsFallbackOnly
+                  ? ["layer1", "layer2", "layer3"]
+                  : ["layer1", "layer2", "layer3"],
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);

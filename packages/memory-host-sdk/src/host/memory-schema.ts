@@ -18,6 +18,7 @@ export function ensureMemoryIndexSchema(params: {
     CREATE TABLE IF NOT EXISTS files (
       path TEXT PRIMARY KEY,
       source TEXT NOT NULL DEFAULT 'memory',
+      layer TEXT NOT NULL DEFAULT 'layer2',
       hash TEXT NOT NULL,
       mtime INTEGER NOT NULL,
       size INTEGER NOT NULL
@@ -28,6 +29,7 @@ export function ensureMemoryIndexSchema(params: {
       id TEXT PRIMARY KEY,
       path TEXT NOT NULL,
       source TEXT NOT NULL DEFAULT 'memory',
+      layer TEXT NOT NULL DEFAULT 'layer2',
       start_line INTEGER NOT NULL,
       end_line INTEGER NOT NULL,
       hash TEXT NOT NULL,
@@ -81,9 +83,12 @@ export function ensureMemoryIndexSchema(params: {
   }
 
   ensureColumn(params.db, "files", "source", "TEXT NOT NULL DEFAULT 'memory'");
+  ensureColumn(params.db, "files", "layer", "TEXT NOT NULL DEFAULT 'layer2'");
   ensureColumn(params.db, "chunks", "source", "TEXT NOT NULL DEFAULT 'memory'");
+  ensureColumn(params.db, "chunks", "layer", "TEXT NOT NULL DEFAULT 'layer2'");
   params.db.exec(`CREATE INDEX IF NOT EXISTS idx_chunks_path ON chunks(path);`);
   params.db.exec(`CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source);`);
+  params.db.exec(`CREATE INDEX IF NOT EXISTS idx_chunks_layer ON chunks(layer);`);
 
   return { ftsAvailable, ...(ftsError ? { ftsError } : {}) };
 }

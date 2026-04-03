@@ -5,15 +5,20 @@ export {
   buildMultimodalChunkForIndexing,
   chunkMarkdown,
   cosineSimilarity,
+  extractMentionedLayer2Paths,
   ensureDir,
   hashText,
+  isTranscriptWeightedQuery,
   listMemoryFiles,
+  normalizeMemoryHierarchyConfig,
   normalizeExtraMemoryPaths,
   parseEmbedding,
   remapChunkLines,
+  resolveMemoryLayer,
   runWithConcurrency,
   type MemoryChunk,
   type MemoryFileEntry,
+  type MemoryHierarchyConfig,
 } from "./host/internal.js";
 export { readMemoryFile } from "./host/read-file.js";
 export { resolveMemoryBackendConfig } from "./host/backend-config.js";
@@ -24,8 +29,10 @@ export type {
 } from "./host/backend-config.js";
 export type {
   MemoryEmbeddingProbeResult,
+  MemoryLayer,
   MemoryProviderStatus,
   MemorySearchManager,
+  MemorySearchScope,
   MemorySearchResult,
   MemorySource,
   MemorySyncProgressUpdate,

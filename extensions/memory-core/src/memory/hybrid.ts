@@ -16,6 +16,7 @@ export type HybridVectorResult = {
   startLine: number;
   endLine: number;
   source: HybridSource;
+  layer?: string;
   snippet: string;
   vectorScore: number;
 };
@@ -26,6 +27,7 @@ export type HybridKeywordResult = {
   startLine: number;
   endLine: number;
   source: HybridSource;
+  layer?: string;
   snippet: string;
   textScore: number;
 };
@@ -84,6 +86,7 @@ export async function mergeHybridResults(params: {
       startLine: number;
       endLine: number;
       source: HybridSource;
+      layer?: string;
       snippet: string;
       vectorScore: number;
       textScore: number;
@@ -97,6 +100,7 @@ export async function mergeHybridResults(params: {
       startLine: r.startLine,
       endLine: r.endLine,
       source: r.source,
+      layer: r.layer ?? "layer2",
       snippet: r.snippet,
       vectorScore: r.vectorScore,
       textScore: 0,
@@ -117,6 +121,7 @@ export async function mergeHybridResults(params: {
         startLine: r.startLine,
         endLine: r.endLine,
         source: r.source,
+        layer: r.layer ?? "layer2",
         snippet: r.snippet,
         vectorScore: 0,
         textScore: r.textScore,
@@ -133,6 +138,7 @@ export async function mergeHybridResults(params: {
       score,
       snippet: entry.snippet,
       source: entry.source,
+      layer: entry.layer,
     };
   });
 

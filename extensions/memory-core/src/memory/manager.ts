@@ -11,11 +11,15 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { extractKeywords } from "openclaw/plugin-sdk/memory-core-host-engine-qmd";
 import {
+  extractMentionedLayer2Paths,
+  isTranscriptWeightedQuery,
   readMemoryFile,
+  type MemoryLayer,
   type MemoryEmbeddingProbeResult,
   type MemoryProviderStatus,
   type MemorySearchManager,
   type MemorySearchResult,
+  type MemorySearchScope,
   type MemorySource,
   type MemorySyncProgressUpdate,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
@@ -246,6 +250,7 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
     { lastSize: number; pendingBytes: number; pendingMessages: number }
   >();
   private sessionWarm = new Set<string>();
+  private activeSearches = new Set<Promise<MemorySearchResult[]>>();
   private syncing: Promise<void> | null = null;
   private queuedSessionFiles = new Set<string>();
   private queuedSessionSync: Promise<void> | null = null;
@@ -433,20 +438,53 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
       maxResults?: number;
       minScore?: number;
       sessionKey?: string;
+      scope?: MemorySearchScope;
     },
   ): Promise<MemorySearchResult[]> {
-    const cleaned = query.trim();
-    if (!cleaned) {
-      return [];
+    const searchPromise = (async () => {
+      if (this.closed) {
+        return [];
+      }
+
+      const cleaned = query.trim();
+      if (!cleaned) {
+        return [];
+      }
+      void this.warmSession(opts?.sessionKey);
+      if (this.settings.sync.onSearch && (this.dirty || this.sessionsDirty)) {
+        try {
+          await this.sync({ reason: "search" });
+        } catch (err) {
+          log.warn(`memory sync failed (search): ${String(err)}`);
+        }
+      }
+      if (this.closed) {
+        return [];
+      }
+      return await this.runLayeredSearch(cleaned, opts);
+    })();
+    this.activeSearches.add(searchPromise);
+    try {
+      return await searchPromise;
+    } finally {
+      this.activeSearches.delete(searchPromise);
     }
-    void this.warmSession(opts?.sessionKey);
-    if (this.settings.sync.onSearch && (this.dirty || this.sessionsDirty)) {
-      void this.sync({ reason: "search" }).catch((err) => {
-        log.warn(`memory sync failed (search): ${String(err)}`);
-      });
-    }
-    const hasIndexedContent = this.hasIndexedContent();
-    if (!hasIndexedContent) {
+  }
+
+  private async runSearchQuery(
+    cleaned: string,
+    opts?: {
+      maxResults?: number;
+      minScore?: number;
+      sessionKey?: string;
+      scope?: MemorySearchScope;
+    },
+    filters?: {
+      layers?: MemoryLayer[];
+      paths?: string[];
+    },
+  ): Promise<MemorySearchResult[]> {
+    if (!this.hasIndexedContent()) {
       return [];
     }
     await this.ensureProviderInitialized();
@@ -466,7 +504,7 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
       }
 
       // Extract keywords for better FTS matching on conversational queries
-      // e.g., "that thing we discussed about the API" → ["discussed", "API"]
+      // e.g., "that thing we discussed about the API" -> ["discussed", "API"]
       const keywords = extractKeywords(cleaned, {
         ftsTokenizer: this.settings.store.fts.tokenizer,
       });
@@ -474,7 +512,12 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
 
       // Search with each keyword and merge results
       const resultSets = await Promise.all(
-        searchTerms.map((term) => this.searchKeyword(term, candidates).catch(() => [])),
+        searchTerms.map((term) =>
+          this.searchKeyword(term, candidates, {
+            layerFilter: this.buildLayerFilter(filters?.layers, "c"),
+            pathFilter: this.buildPathFilter(filters?.paths, "c"),
+          }).catch(() => []),
+        ),
       );
 
       // Merge and deduplicate results, keeping highest score for each chunk
@@ -495,13 +538,19 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
     // If FTS isn't available, hybrid mode cannot use keyword search; degrade to vector-only.
     const keywordResults =
       hybrid.enabled && this.fts.enabled && this.fts.available
-        ? await this.searchKeyword(cleaned, candidates).catch(() => [])
+        ? await this.searchKeyword(cleaned, candidates, {
+            layerFilter: this.buildLayerFilter(filters?.layers, "c"),
+            pathFilter: this.buildPathFilter(filters?.paths, "c"),
+          }).catch(() => [])
         : [];
 
     const queryVec = await this.embedQueryWithTimeout(cleaned);
     const hasVector = queryVec.some((v) => v !== 0);
     const vectorResults = hasVector
-      ? await this.searchVector(queryVec, candidates).catch(() => [])
+      ? await this.searchVector(queryVec, candidates, {
+          layerFilter: this.buildLayerFilter(filters?.layers, "c"),
+          pathFilter: this.buildPathFilter(filters?.paths, "c"),
+        }).catch(() => [])
       : [];
 
     if (!hybrid.enabled || !this.fts.enabled || !this.fts.available) {
@@ -577,11 +626,27 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
   private async searchVector(
     queryVec: number[],
     limit: number,
+    filters?: {
+      layerFilter?: { sql: string; params: string[] };
+      pathFilter?: { sql: string; params: string[] };
+    },
   ): Promise<Array<MemorySearchResult & { id: string }>> {
     // This method should never be called without a provider
     if (!this.provider) {
       return [];
     }
+    const layerFilterChunks = filters?.layerFilter
+      ? {
+          sql: filters.layerFilter.sql.replaceAll("c.", ""),
+          params: filters.layerFilter.params,
+        }
+      : undefined;
+    const pathFilterChunks = filters?.pathFilter
+      ? {
+          sql: filters.pathFilter.sql.replaceAll("c.", ""),
+          params: filters.pathFilter.params,
+        }
+      : undefined;
     const results = await searchVector({
       db: this.db,
       vectorTable: VECTOR_TABLE,
@@ -592,6 +657,10 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
       ensureVectorReady: async (dimensions) => await this.ensureVectorReady(dimensions),
       sourceFilterVec: this.buildSourceFilter("c"),
       sourceFilterChunks: this.buildSourceFilter(),
+      layerFilterVec: filters?.layerFilter,
+      pathFilterVec: filters?.pathFilter,
+      layerFilterChunks,
+      pathFilterChunks,
     });
     return results.map((entry) => entry as MemorySearchResult & { id: string });
   }
@@ -603,11 +672,15 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
   private async searchKeyword(
     query: string,
     limit: number,
+    filters?: {
+      layerFilter?: { sql: string; params: string[] };
+      pathFilter?: { sql: string; params: string[] };
+    },
   ): Promise<Array<MemorySearchResult & { id: string; textScore: number }>> {
     if (!this.fts.enabled || !this.fts.available) {
       return [];
     }
-    const sourceFilter = this.buildSourceFilter();
+    const sourceFilter = this.buildSourceFilter("c");
     // In FTS-only mode (no provider), search all models; otherwise filter by current provider's model
     const providerModel = this.provider?.model;
     const results = await searchKeyword({
@@ -619,6 +692,8 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
       limit,
       snippetMaxChars: SNIPPET_MAX_CHARS,
       sourceFilter,
+      layerFilter: filters?.layerFilter,
+      pathFilter: filters?.pathFilter,
       buildFtsQuery: (raw) => this.buildFtsQuery(raw),
       bm25RankToScore,
     });
@@ -642,6 +717,7 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
         source: r.source,
         snippet: r.snippet,
         vectorScore: r.score,
+        layer: r.layer,
       })),
       keyword: params.keyword.map((r) => ({
         id: r.id,
@@ -651,6 +727,7 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
         source: r.source,
         snippet: r.snippet,
         textScore: r.textScore,
+        layer: r.layer,
       })),
       vectorWeight: params.vectorWeight,
       textWeight: params.textWeight,
@@ -658,6 +735,120 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
       temporalDecay: params.temporalDecay,
       workspaceDir: this.workspaceDir,
     }).then((entries) => entries.map((entry) => entry as MemorySearchResult));
+  }
+
+  private buildLayerFilter(
+    layers?: MemoryLayer[],
+    alias?: string,
+  ): { sql: string; params: string[] } {
+    if (!layers || layers.length === 0) {
+      return { sql: "", params: [] };
+    }
+    const normalized = Array.from(new Set(layers));
+    const placeholders = normalized.map(() => "?").join(", ");
+    const column = alias ? `${alias}.layer` : "layer";
+    return {
+      sql: ` AND ${column} IN (${placeholders})`,
+      params: normalized,
+    };
+  }
+
+  private buildPathFilter(paths?: string[], alias?: string): { sql: string; params: string[] } {
+    if (!paths || paths.length === 0) {
+      return { sql: "", params: [] };
+    }
+    const normalized = Array.from(new Set(paths.map((value) => value.trim()).filter(Boolean)));
+    if (normalized.length === 0) {
+      return { sql: "", params: [] };
+    }
+    const placeholders = normalized.map(() => "?").join(", ");
+    const column = alias ? `${alias}.path` : "path";
+    return {
+      sql: ` AND ${column} IN (${placeholders})`,
+      params: normalized,
+    };
+  }
+
+  private mergeLayeredResults(...groups: MemorySearchResult[][]): MemorySearchResult[] {
+    const merged = new Map<string, MemorySearchResult>();
+    for (const group of groups) {
+      for (const entry of group) {
+        const key = `${entry.source}:${entry.layer}:${entry.path}:${entry.startLine}:${entry.endLine}`;
+        if (!merged.has(key)) {
+          merged.set(key, entry);
+        }
+      }
+    }
+    return Array.from(merged.values());
+  }
+
+  private async runLayeredSearch(
+    cleaned: string,
+    opts?: {
+      maxResults?: number;
+      minScore?: number;
+      sessionKey?: string;
+      scope?: MemorySearchScope;
+    },
+  ): Promise<MemorySearchResult[]> {
+    const maxResults = opts?.maxResults ?? this.settings.query.maxResults;
+    const scope = opts?.scope ?? "auto";
+    if (scope === "transcripts") {
+      if (!this.sources.has("sessions")) {
+        return [];
+      }
+      return await this.runSearchQuery(cleaned, opts, { layers: ["layer3"] });
+    }
+
+    const layer1Results = await this.runSearchQuery(
+      cleaned,
+      { ...opts, maxResults: Math.min(3, maxResults) },
+      {
+        layers: ["layer1"],
+      },
+    );
+    const routedLayer2Paths = extractMentionedLayer2Paths(
+      layer1Results.map((entry) => entry.snippet),
+      this.settings.hierarchy,
+    );
+    const layer2Results = await this.runSearchQuery(cleaned, opts, {
+      layers: ["layer2"],
+      paths: routedLayer2Paths.length > 0 ? routedLayer2Paths : undefined,
+    });
+    let durableResults = this.mergeLayeredResults(layer1Results, layer2Results).slice(
+      0,
+      maxResults,
+    );
+    const needsBroadDurableFallback =
+      durableResults.length === 0 ||
+      layer2Results.length === 0 ||
+      durableResults.every((entry) => entry.layer === "layer1");
+    if (needsBroadDurableFallback) {
+      durableResults = (
+        await this.runSearchQuery(cleaned, opts, {
+          layers: ["layer1", "layer2"],
+        })
+      ).slice(0, maxResults);
+    }
+    if (!this.sources.has("sessions")) {
+      return durableResults;
+    }
+
+    const transcriptIntent = isTranscriptWeightedQuery(cleaned, this.settings.hierarchy);
+    const shouldSearchTranscripts =
+      scope === "all" ||
+      !this.settings.hierarchy.transcriptsFallbackOnly ||
+      transcriptIntent ||
+      durableResults.length === 0;
+    if (!shouldSearchTranscripts) {
+      return durableResults;
+    }
+    const layer3Results = await this.runSearchQuery(cleaned, opts, { layers: ["layer3"] });
+    const combined =
+      scope === "transcripts" || transcriptIntent
+        ? this.mergeLayeredResults(layer3Results, durableResults)
+        : this.mergeLayeredResults(durableResults, layer3Results);
+    return combined.slice(0, maxResults);
   }
 
   async sync(params?: {
@@ -794,13 +985,22 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
     const sourceFilter = this.buildSourceFilter();
     const aggregateRows = this.db
       .prepare(
-        `SELECT 'files' AS kind, source, COUNT(*) as c FROM files WHERE 1=1${sourceFilter.sql} GROUP BY source\n` +
+        `SELECT 'source_files' AS kind, source AS bucket, COUNT(*) as c FROM files WHERE 1=1${sourceFilter.sql} GROUP BY source\n` +
           `UNION ALL\n` +
-          `SELECT 'chunks' AS kind, source, COUNT(*) as c FROM chunks WHERE 1=1${sourceFilter.sql} GROUP BY source`,
+          `SELECT 'source_chunks' AS kind, source AS bucket, COUNT(*) as c FROM chunks WHERE 1=1${sourceFilter.sql} GROUP BY source\n` +
+          `UNION ALL\n` +
+          `SELECT 'layer_files' AS kind, layer AS bucket, COUNT(*) as c FROM files WHERE 1=1${sourceFilter.sql} GROUP BY layer\n` +
+          `UNION ALL\n` +
+          `SELECT 'layer_chunks' AS kind, layer AS bucket, COUNT(*) as c FROM chunks WHERE 1=1${sourceFilter.sql} GROUP BY layer`,
       )
-      .all(...sourceFilter.params, ...sourceFilter.params) as Array<{
-      kind: "files" | "chunks";
-      source: MemorySource;
+      .all(
+        ...sourceFilter.params,
+        ...sourceFilter.params,
+        ...sourceFilter.params,
+        ...sourceFilter.params,
+      ) as Array<{
+      kind: "source_files" | "source_chunks" | "layer_files" | "layer_chunks";
+      bucket: string;
       c: number;
     }>;
     const aggregateState = (() => {
@@ -811,22 +1011,40 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
       }
       let files = 0;
       let chunks = 0;
+      const layers: MemoryLayer[] = ["layer1", "layer2", "layer3"];
+      const byLayer = new Map<MemoryLayer, { files: number; chunks: number }>();
+      for (const layer of layers) {
+        byLayer.set(layer, { files: 0, chunks: 0 });
+      }
       for (const row of aggregateRows) {
         const count = row.c ?? 0;
-        const entry = bySource.get(row.source) ?? { files: 0, chunks: 0 };
-        if (row.kind === "files") {
+        if (row.kind === "source_files" || row.kind === "source_chunks") {
+          const source = row.bucket as MemorySource;
+          const entry = bySource.get(source) ?? { files: 0, chunks: 0 };
+          if (row.kind === "source_files") {
+            entry.files = count;
+            files += count;
+          } else {
+            entry.chunks = count;
+            chunks += count;
+          }
+          bySource.set(source, entry);
+          continue;
+        }
+        const layer = row.bucket as MemoryLayer;
+        const entry = byLayer.get(layer) ?? { files: 0, chunks: 0 };
+        if (row.kind === "layer_files") {
           entry.files = count;
-          files += count;
         } else {
           entry.chunks = count;
-          chunks += count;
         }
-        bySource.set(row.source, entry);
+        byLayer.set(layer, entry);
       }
       return {
         files,
         chunks,
         sourceCounts: sources.map((source) => Object.assign({ source }, bySource.get(source)!)),
+        layerCounts: layers.map((layer) => Object.assign({ layer }, byLayer.get(layer)!)),
       };
     })();
 
@@ -850,6 +1068,14 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
       sources: Array.from(this.sources),
       extraPaths: this.settings.extraPaths,
       sourceCounts: aggregateState.sourceCounts,
+      layerCounts: aggregateState.layerCounts,
+      hierarchy: {
+        layer1Path: this.settings.hierarchy.layer1Path,
+        layer2Dir: this.settings.hierarchy.layer2Dir,
+        legacyDailyDir: this.settings.hierarchy.legacyDailyDir,
+        layer3Source: this.settings.hierarchy.layer3Source,
+        transcriptsFallbackOnly: this.settings.hierarchy.transcriptsFallbackOnly,
+      },
       cache: this.cache.enabled
         ? {
             enabled: true,
@@ -967,6 +1193,9 @@ export class MemoryIndexManager extends MemoryManagerEmbeddingOps implements Mem
       try {
         await pendingProviderInit;
       } catch {}
+    }
+    if (this.activeSearches.size > 0) {
+      await Promise.allSettled(this.activeSearches);
     }
     this.db.close();
     INDEX_CACHE.delete(this.cacheKey);

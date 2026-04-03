@@ -14,6 +14,7 @@ import {
   type MemoryMultimodalModality,
   type MemoryMultimodalSettings,
 } from "./multimodal.js";
+import type { MemoryLayer, MemorySource } from "./types.js";
 
 export type MemoryFileEntry = {
   path: string;
@@ -41,11 +42,31 @@ export type MultimodalMemoryChunk = {
   structuredInputBytes: number;
 };
 
+export type MemoryHierarchyConfig = {
+  layer1Path: string;
+  layer2Dir: string;
+  legacyDailyDir: string;
+  layer3Source: MemorySource | null;
+  transcriptsFallbackOnly: boolean;
+  recencyTerms: string[];
+  consolidationEnabled: boolean;
+};
+
 const DISABLED_MULTIMODAL_SETTINGS: MemoryMultimodalSettings = {
   enabled: false,
   modalities: [],
   maxFileBytes: 0,
 };
+const DEFAULT_MEMORY_RECENCY_TERMS = [
+  "earlier chat",
+  "earlier conversation",
+  "recent chat",
+  "recent conversation",
+  "session transcript",
+  "transcript",
+  "what did i say",
+  "what did we say",
+];
 
 export function ensureDir(dir: string): string {
   try {
@@ -57,6 +78,89 @@ export function ensureDir(dir: string): string {
 export function normalizeRelPath(value: string): string {
   const trimmed = value.trim().replace(/^[./]+/, "");
   return trimmed.replace(/\\/g, "/");
+}
+
+function normalizeDirPath(value: string): string {
+  return normalizeRelPath(value).replace(/\/+$/, "");
+}
+
+export function normalizeMemoryHierarchyConfig(
+  config?: Partial<MemoryHierarchyConfig>,
+): MemoryHierarchyConfig {
+  const layer1Path = normalizeRelPath(config?.layer1Path ?? "MEMORY.md") || "MEMORY.md";
+  const layer2Dir = normalizeDirPath(config?.layer2Dir ?? "memory/topics") || "memory/topics";
+  const legacyDailyDir = normalizeDirPath(config?.legacyDailyDir ?? "memory") || "memory";
+  const recencyTerms = Array.from(
+    new Set(
+      (config?.recencyTerms ?? DEFAULT_MEMORY_RECENCY_TERMS)
+        .map((value) => value.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  );
+  return {
+    layer1Path,
+    layer2Dir,
+    legacyDailyDir,
+    layer3Source: config?.layer3Source ?? "sessions",
+    transcriptsFallbackOnly: config?.transcriptsFallbackOnly ?? true,
+    recencyTerms,
+    consolidationEnabled: config?.consolidationEnabled ?? true,
+  };
+}
+
+export function resolveMemoryLayer(params: {
+  path: string;
+  source: MemorySource;
+  hierarchy: MemoryHierarchyConfig;
+}): MemoryLayer {
+  if (params.source === "sessions") {
+    return "layer3";
+  }
+  const relPath = normalizeRelPath(params.path);
+  if (relPath === params.hierarchy.layer1Path || relPath.toLowerCase() === "memory.md") {
+    return "layer1";
+  }
+  if (params.hierarchy.layer2Dir && relPath.startsWith(`${params.hierarchy.layer2Dir}/`)) {
+    return "layer2";
+  }
+  if (
+    params.hierarchy.legacyDailyDir &&
+    relPath.startsWith(`${params.hierarchy.legacyDailyDir}/`)
+  ) {
+    return "layer2";
+  }
+  return "layer2";
+}
+
+export function isTranscriptWeightedQuery(
+  query: string,
+  hierarchy: Pick<MemoryHierarchyConfig, "recencyTerms">,
+): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  return hierarchy.recencyTerms.some((term) => normalized.includes(term));
+}
+
+export function extractMentionedLayer2Paths(
+  snippets: string[],
+  hierarchy: Pick<MemoryHierarchyConfig, "layer2Dir" | "legacyDailyDir">,
+): string[] {
+  const pathPattern = /\b(?:memory\/topics\/[A-Za-z0-9._/-]+\.md|memory\/[A-Za-z0-9._/-]+\.md)\b/g;
+  const matches = new Set<string>();
+  for (const snippet of snippets) {
+    for (const match of snippet.match(pathPattern) ?? []) {
+      const normalized = normalizeRelPath(match);
+      if (
+        normalized.startsWith(`${hierarchy.layer2Dir}/`) ||
+        normalized.startsWith(`${hierarchy.legacyDailyDir}/`)
+      ) {
+        matches.add(normalized);
+      }
+    }
+  }
+  return Array.from(matches).toSorted();
 }
 
 export function normalizeExtraMemoryPaths(workspaceDir: string, extraPaths?: string[]): string[] {
@@ -117,11 +221,15 @@ export async function listMemoryFiles(
   workspaceDir: string,
   extraPaths?: string[],
   multimodal?: MemoryMultimodalSettings,
+  hierarchyConfig?: Partial<MemoryHierarchyConfig>,
 ): Promise<string[]> {
   const result: string[] = [];
-  const memoryFile = path.join(workspaceDir, "MEMORY.md");
+  const hierarchy = normalizeMemoryHierarchyConfig(hierarchyConfig);
+  const defaultMemoryFile = path.join(workspaceDir, "MEMORY.md");
   const altMemoryFile = path.join(workspaceDir, "memory.md");
-  const memoryDir = path.join(workspaceDir, "memory");
+  const configuredLayer1Path = path.join(workspaceDir, hierarchy.layer1Path);
+  const configuredLayer2Dir = path.join(workspaceDir, hierarchy.layer2Dir);
+  const configuredLegacyDailyDir = path.join(workspaceDir, hierarchy.legacyDailyDir);
 
   const addMarkdownFile = async (absPath: string) => {
     try {
@@ -136,14 +244,17 @@ export async function listMemoryFiles(
     } catch {}
   };
 
-  await addMarkdownFile(memoryFile);
-  await addMarkdownFile(altMemoryFile);
-  try {
-    const dirStat = await fs.lstat(memoryDir);
-    if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
-      await walkDir(memoryDir, result);
-    }
-  } catch {}
+  for (const absPath of [configuredLayer1Path, defaultMemoryFile, altMemoryFile]) {
+    await addMarkdownFile(absPath);
+  }
+  for (const dirPath of [configuredLegacyDailyDir, configuredLayer2Dir]) {
+    try {
+      const dirStat = await fs.lstat(dirPath);
+      if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
+        await walkDir(dirPath, result);
+      }
+    } catch {}
+  }
 
   const normalizedExtraPaths = normalizeExtraMemoryPaths(workspaceDir, extraPaths);
   if (normalizedExtraPaths.length > 0) {

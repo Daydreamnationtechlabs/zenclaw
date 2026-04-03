@@ -14,6 +14,7 @@ import {
   hashText,
   parseEmbedding,
   remapChunkLines,
+  resolveMemoryLayer,
   type MemoryChunk,
   type MemoryFileEntry,
   type MemorySource,
@@ -571,17 +572,22 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
     this.db.prepare(`DELETE FROM chunks WHERE path = ? AND source = ?`).run(pathname, source);
   }
 
-  private upsertFileRecord(entry: MemoryFileEntry | SessionFileEntry, source: MemorySource): void {
+  private upsertFileRecord(
+    entry: MemoryFileEntry | SessionFileEntry,
+    source: MemorySource,
+    layer: "layer1" | "layer2" | "layer3",
+  ): void {
     this.db
       .prepare(
-        `INSERT INTO files (path, source, hash, mtime, size) VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO files (path, source, layer, hash, mtime, size) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(path) DO UPDATE SET
            source=excluded.source,
+           layer=excluded.layer,
            hash=excluded.hash,
            mtime=excluded.mtime,
            size=excluded.size`,
       )
-      .run(entry.path, source, entry.hash, entry.mtimeMs, entry.size);
+      .run(entry.path, source, layer, entry.hash, entry.mtimeMs, entry.size);
   }
 
   private deleteFileRecord(pathname: string, source: MemorySource): void {
@@ -602,6 +608,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
   private writeChunks(
     entry: MemoryFileEntry | SessionFileEntry,
     source: MemorySource,
+    layer: "layer1" | "layer2" | "layer3",
     model: string,
     chunks: MemoryChunk[],
     embeddings: number[][],
@@ -617,9 +624,10 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
       );
       this.db
         .prepare(
-          `INSERT INTO chunks (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO chunks (id, path, source, layer, start_line, end_line, hash, model, text, embedding, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
+             layer=excluded.layer,
              hash=excluded.hash,
              model=excluded.model,
              text=excluded.text,
@@ -630,6 +638,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
           id,
           entry.path,
           source,
+          layer,
           chunk.startLine,
           chunk.endLine,
           chunk.hash,
@@ -655,13 +664,18 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
           .run(chunk.text, id, entry.path, source, model, chunk.startLine, chunk.endLine);
       }
     }
-    this.upsertFileRecord(entry, source);
+    this.upsertFileRecord(entry, source, layer);
   }
 
   protected async indexFile(
     entry: MemoryFileEntry | SessionFileEntry,
     options: { source: MemorySource; content?: string },
   ) {
+    const layer = resolveMemoryLayer({
+      path: entry.path,
+      source: options.source,
+      hierarchy: this.settings.hierarchy,
+    });
     // FTS-only mode: no embedding provider, but we can still build a FTS index
     if (!this.provider) {
       // Multimodal files require an embedding provider; skip in FTS-only mode.
@@ -675,7 +689,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
       if (options.source === "sessions" && "lineMap" in entry) {
         remapChunkLines(chunks, entry.lineMap);
       }
-      this.writeChunks(entry, options.source, "fts-only", chunks, [], false);
+      this.writeChunks(entry, options.source, layer, "fts-only", chunks, [], false);
       return;
     }
 
@@ -688,7 +702,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
           source: options.source,
         });
         this.clearIndexedFileData(entry.path, options.source);
-        this.upsertFileRecord(entry, options.source);
+        this.upsertFileRecord(entry, options.source, layer);
         return;
       }
       const multimodalChunk = await buildMultimodalChunkForIndexing(entry);
@@ -712,7 +726,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
       }
     }
     if (!this.provider) {
-      this.writeChunks(entry, options.source, "fts-only", chunks, [], false);
+      this.writeChunks(entry, options.source, layer, "fts-only", chunks, [], false);
       return;
     }
 
@@ -736,13 +750,21 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerSyncOps {
           error: message,
         });
         this.clearIndexedFileData(entry.path, options.source);
-        this.upsertFileRecord(entry, options.source);
+        this.upsertFileRecord(entry, options.source, layer);
         return;
       }
       throw err;
     }
     const sample = embeddings.find((embedding) => embedding.length > 0);
     const vectorReady = sample ? await this.ensureVectorReady(sample.length) : false;
-    this.writeChunks(entry, options.source, this.provider.model, chunks, embeddings, vectorReady);
+    this.writeChunks(
+      entry,
+      options.source,
+      layer,
+      this.provider.model,
+      chunks,
+      embeddings,
+      vectorReady,
+    );
   }
 }

@@ -20,6 +20,7 @@ export type SearchRowResult = {
   score: number;
   snippet: string;
   source: SearchSource;
+  layer?: string;
 };
 
 function escapeLikePattern(term: string): string {
@@ -81,6 +82,10 @@ export async function searchVector(params: {
   ensureVectorReady: (dimensions: number) => Promise<boolean>;
   sourceFilterVec: { sql: string; params: SearchSource[] };
   sourceFilterChunks: { sql: string; params: SearchSource[] };
+  layerFilterVec?: { sql: string; params: string[] };
+  pathFilterVec?: { sql: string; params: string[] };
+  layerFilterChunks?: { sql: string; params: string[] };
+  pathFilterChunks?: { sql: string; params: string[] };
 }): Promise<SearchRowResult[]> {
   if (params.queryVec.length === 0 || params.limit <= 0) {
     return [];
@@ -90,10 +95,11 @@ export async function searchVector(params: {
       .prepare(
         `SELECT c.id, c.path, c.start_line, c.end_line, c.text,\n` +
           `       c.source,\n` +
+          `       c.layer,\n` +
           `       vec_distance_cosine(v.embedding, ?) AS dist\n` +
           `  FROM ${params.vectorTable} v\n` +
           `  JOIN chunks c ON c.id = v.id\n` +
-          ` WHERE c.model = ?${params.sourceFilterVec.sql}\n` +
+          ` WHERE c.model = ?${params.sourceFilterVec.sql}${params.layerFilterVec?.sql ?? ""}${params.pathFilterVec?.sql ?? ""}\n` +
           ` ORDER BY dist ASC\n` +
           ` LIMIT ?`,
       )
@@ -101,6 +107,8 @@ export async function searchVector(params: {
         vectorToBlob(params.queryVec),
         params.providerModel,
         ...params.sourceFilterVec.params,
+        ...(params.layerFilterVec?.params ?? []),
+        ...(params.pathFilterVec?.params ?? []),
         params.limit,
       ) as Array<{
       id: string;
@@ -109,6 +117,7 @@ export async function searchVector(params: {
       end_line: number;
       text: string;
       source: SearchSource;
+      layer?: string;
       dist: number;
     }>;
     return rows.map((row) => ({
@@ -119,6 +128,7 @@ export async function searchVector(params: {
       score: 1 - row.dist,
       snippet: truncateUtf16Safe(row.text, params.snippetMaxChars),
       source: row.source,
+      layer: row.layer ?? "layer2",
     }));
   }
 
@@ -126,6 +136,8 @@ export async function searchVector(params: {
     db: params.db,
     providerModel: params.providerModel,
     sourceFilter: params.sourceFilterChunks,
+    layerFilter: params.layerFilterChunks,
+    pathFilter: params.pathFilterChunks,
   });
   const scored = candidates
     .map((chunk) => ({
@@ -144,6 +156,7 @@ export async function searchVector(params: {
       score: entry.score,
       snippet: truncateUtf16Safe(entry.chunk.text, params.snippetMaxChars),
       source: entry.chunk.source,
+      layer: entry.chunk.layer,
     }));
 }
 
@@ -151,6 +164,8 @@ export function listChunks(params: {
   db: DatabaseSync;
   providerModel: string;
   sourceFilter: { sql: string; params: SearchSource[] };
+  layerFilter?: { sql: string; params: string[] };
+  pathFilter?: { sql: string; params: string[] };
 }): Array<{
   id: string;
   path: string;
@@ -159,14 +174,20 @@ export function listChunks(params: {
   text: string;
   embedding: number[];
   source: SearchSource;
+  layer?: string;
 }> {
   const rows = params.db
     .prepare(
-      `SELECT id, path, start_line, end_line, text, embedding, source\n` +
+      `SELECT id, path, start_line, end_line, text, embedding, source, layer\n` +
         `  FROM chunks\n` +
-        ` WHERE model = ?${params.sourceFilter.sql}`,
+        ` WHERE model = ?${params.sourceFilter.sql}${params.layerFilter?.sql ?? ""}${params.pathFilter?.sql ?? ""}`,
     )
-    .all(params.providerModel, ...params.sourceFilter.params) as Array<{
+    .all(
+      params.providerModel,
+      ...params.sourceFilter.params,
+      ...(params.layerFilter?.params ?? []),
+      ...(params.pathFilter?.params ?? []),
+    ) as Array<{
     id: string;
     path: string;
     start_line: number;
@@ -174,6 +195,7 @@ export function listChunks(params: {
     text: string;
     embedding: string;
     source: SearchSource;
+    layer?: string;
   }>;
 
   return rows.map((row) => ({
@@ -184,6 +206,7 @@ export function listChunks(params: {
     text: row.text,
     embedding: parseEmbedding(row.embedding),
     source: row.source,
+    layer: row.layer ?? "layer2",
   }));
 }
 
@@ -196,6 +219,8 @@ export async function searchKeyword(params: {
   limit: number;
   snippetMaxChars: number;
   sourceFilter: { sql: string; params: SearchSource[] };
+  layerFilter?: { sql: string; params: string[] };
+  pathFilter?: { sql: string; params: string[] };
   buildFtsQuery: (raw: string) => string | null;
   bm25RankToScore: (rank: number) => number;
 }): Promise<Array<SearchRowResult & { textScore: number }>> {
@@ -212,27 +237,32 @@ export async function searchKeyword(params: {
   }
 
   // When providerModel is undefined (FTS-only mode), search all models
-  const modelClause = params.providerModel ? " AND model = ?" : "";
+  const modelClause = params.providerModel ? " AND c.model = ?" : "";
   const modelParams = params.providerModel ? [params.providerModel] : [];
-  const substringClause = plan.substringTerms.map(() => " AND text LIKE ? ESCAPE '\\'").join("");
+  const substringClause = plan.substringTerms
+    .map(() => ` AND ${params.ftsTable}.text LIKE ? ESCAPE '\\'`)
+    .join("");
   const substringParams = plan.substringTerms.map((term) => `%${escapeLikePattern(term)}%`);
   const whereClause = plan.matchQuery
-    ? `${params.ftsTable} MATCH ?${substringClause}${modelClause}${params.sourceFilter.sql}`
-    : `1=1${substringClause}${modelClause}${params.sourceFilter.sql}`;
+    ? `${params.ftsTable} MATCH ?${substringClause}${modelClause}${params.sourceFilter.sql}${params.layerFilter?.sql ?? ""}${params.pathFilter?.sql ?? ""}`
+    : `1=1${substringClause}${modelClause}${params.sourceFilter.sql}${params.layerFilter?.sql ?? ""}${params.pathFilter?.sql ?? ""}`;
   const queryParams = [
     ...(plan.matchQuery ? [plan.matchQuery] : []),
     ...substringParams,
     ...modelParams,
     ...params.sourceFilter.params,
+    ...(params.layerFilter?.params ?? []),
+    ...(params.pathFilter?.params ?? []),
     params.limit,
   ];
   const rankExpression = plan.matchQuery ? `bm25(${params.ftsTable})` : "0";
 
   const rows = params.db
     .prepare(
-      `SELECT id, path, source, start_line, end_line, text,\n` +
+      `SELECT c.id, c.path, c.source, c.layer, c.start_line, c.end_line, c.text,\n` +
         `       ${rankExpression} AS rank\n` +
         `  FROM ${params.ftsTable}\n` +
+        `  JOIN chunks c ON c.id = ${params.ftsTable}.id\n` +
         ` WHERE ${whereClause}\n` +
         ` ORDER BY rank ASC\n` +
         ` LIMIT ?`,
@@ -241,6 +271,7 @@ export async function searchKeyword(params: {
     id: string;
     path: string;
     source: SearchSource;
+    layer?: string;
     start_line: number;
     end_line: number;
     text: string;
@@ -258,6 +289,7 @@ export async function searchKeyword(params: {
       textScore,
       snippet: truncateUtf16Safe(row.text, params.snippetMaxChars),
       source: row.source,
+      layer: row.layer ?? "layer2",
     };
   });
 }

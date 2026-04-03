@@ -243,6 +243,13 @@ describe("memory index", () => {
     minScore?: number;
     onSearch?: boolean;
     hybrid?: { enabled: boolean; vectorWeight?: number; textWeight?: number };
+    hierarchy?: {
+      layer1Path?: string;
+      layer2Dir?: string;
+      legacyDailyDir?: string;
+      transcriptsFallbackOnly?: boolean;
+      consolidationEnabled?: boolean;
+    };
   }): TestCfg {
     return {
       agents: {
@@ -264,6 +271,7 @@ describe("memory index", () => {
             extraPaths: params.extraPaths,
             multimodal: params.multimodal,
             sources: params.sources,
+            hierarchy: params.hierarchy,
             experimental: { sessionMemory: params.sessionMemory ?? false },
           },
         },
@@ -458,6 +466,63 @@ describe("memory index", () => {
     await statusManager.close?.();
   });
 
+  it("tags hierarchy layers and keeps legacy daily files readable", async () => {
+    const customLayer1Path = path.join(workspaceDir, "notes", "ROUTING.md");
+    const customLayer2Path = path.join(workspaceDir, "notes", "topics", "alpha.md");
+    const legacyDailyPath = path.join(memoryDir, "2026-01-13.md");
+    await fs.mkdir(path.dirname(customLayer1Path), { recursive: true });
+    await fs.mkdir(path.dirname(customLayer2Path), { recursive: true });
+    await fs.writeFile(customLayer1Path, "Route users to notes/topics/alpha.md for project alpha");
+    await fs.writeFile(customLayer2Path, "Project alpha durable topic");
+    await fs.writeFile(legacyDailyPath, "# Legacy daily\nLegacy alpha daily note");
+
+    const manager = await getFreshManager(
+      createCfg({
+        storePath: path.join(workspaceDir, `index-hierarchy-${randomUUID()}.sqlite`),
+        hierarchy: {
+          layer1Path: "notes/ROUTING.md",
+          layer2Dir: "notes/topics",
+          legacyDailyDir: "memory",
+        },
+      }),
+    );
+    try {
+      await manager.sync({ reason: "test" });
+      const status = manager.status();
+      expect(status.layerCounts?.find((entry) => entry.layer === "layer1")?.files).toBe(1);
+      expect(
+        status.layerCounts?.find((entry) => entry.layer === "layer2")?.files,
+      ).toBeGreaterThanOrEqual(2);
+      expect(status.hierarchy).toEqual(
+        expect.objectContaining({
+          layer1Path: "notes/ROUTING.md",
+          layer2Dir: "notes/topics",
+          legacyDailyDir: "memory",
+        }),
+      );
+
+      const routingResults = await manager.search("project alpha");
+      expect(
+        routingResults.some(
+          (result) => result.path === "notes/ROUTING.md" && result.layer === "layer1",
+        ),
+      ).toBe(true);
+      expect(
+        routingResults.some(
+          (result) => result.path === "notes/topics/alpha.md" && result.layer === "layer2",
+        ),
+      ).toBe(true);
+      expect(
+        routingResults.some(
+          (result) => result.path === "memory/2026-01-13.md" && result.layer === "layer2",
+        ),
+      ).toBe(true);
+    } finally {
+      await manager.close?.();
+      await fs.rm(legacyDailyPath, { force: true });
+    }
+  });
+
   it("does not cache builtin status-only managers across repeated requests", async () => {
     const cfg = createCfg({
       storePath: path.join(workspaceDir, `index-status-${randomUUID()}.sqlite`),
@@ -528,6 +593,47 @@ describe("memory index", () => {
       ).toBeGreaterThan(0);
       await secondManager.close?.();
     } finally {
+      if (previousStateDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = previousStateDir;
+      }
+      await fs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("limits transcript-only scope to layer3 results", async () => {
+    const stateDir = path.join(fixtureRoot, `state-scope-transcripts-${randomUUID()}`);
+    const sessionDir = path.join(stateDir, "agents", "main", "sessions");
+    const durablePath = path.join(memoryDir, "2026-01-14.md");
+    await fs.mkdir(sessionDir, { recursive: true });
+    await fs.writeFile(durablePath, "# Durable\nalpha durable memory only");
+    await fs.writeFile(
+      path.join(sessionDir, "scope-transcript.jsonl"),
+      `${JSON.stringify({
+        type: "message",
+        message: { role: "user", content: [{ type: "text", text: "alpha transcript only" }] },
+      })}\n`,
+    );
+
+    const previousStateDir = process.env.OPENCLAW_STATE_DIR;
+    process.env.OPENCLAW_STATE_DIR = stateDir;
+    const manager = await getFreshManager(
+      createCfg({
+        storePath: path.join(workspaceDir, `index-transcript-scope-${randomUUID()}.sqlite`),
+        sources: ["memory", "sessions"],
+        sessionMemory: true,
+      }),
+    );
+    try {
+      await manager.sync({ reason: "test" });
+      const results = await manager.search("alpha", { scope: "transcripts" });
+      expect(results.length).toBeGreaterThan(0);
+      expect(results.every((result) => result.layer === "layer3")).toBe(true);
+      expect(results.every((result) => result.source === "sessions")).toBe(true);
+    } finally {
+      await manager.close?.();
+      await fs.rm(durablePath, { force: true });
       if (previousStateDir === undefined) {
         delete process.env.OPENCLAW_STATE_DIR;
       } else {
@@ -1044,6 +1150,23 @@ describe("memory index", () => {
     await manager.close?.();
   });
 
+  it("searches freshly synced memory changes on the next query", async () => {
+    const cfg = createCfg({
+      storePath: path.join(workspaceDir, `index-search-fresh-${randomUUID()}.sqlite`),
+      onSearch: true,
+    });
+    const manager = await getPersistentManager(cfg);
+
+    await manager.sync({ reason: "test" });
+    await fs.writeFile(path.join(memoryDir, "2026-01-13.md"), "# Update\nBeta recall line.\n");
+    (manager as unknown as { dirty: boolean }).dirty = true;
+
+    const results = await manager.search("beta");
+
+    expect(results.some((result) => result.path.endsWith("memory/2026-01-13.md"))).toBe(true);
+    await manager.close?.();
+  });
+
   it("snapshots builtin file hashes with a single sqlite query per sync", async () => {
     await fs.writeFile(path.join(memoryDir, "2026-01-13.md"), "beta line\n");
     const cfg = createCfg({
@@ -1124,7 +1247,7 @@ describe("memory index", () => {
     let legacyCountPrepareCalls = 0;
     db.prepare = ((sql: string) => {
       if (
-        sql.includes(`SELECT 'files' AS kind, source, COUNT(*) as c FROM files`) &&
+        sql.includes(`SELECT 'source_files' AS kind, source AS bucket, COUNT(*) as c FROM files`) &&
         sql.includes(`UNION ALL`)
       ) {
         aggregatePrepareCalls += 1;

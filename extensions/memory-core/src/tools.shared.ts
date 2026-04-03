@@ -22,6 +22,7 @@ export const MemorySearchSchema = Type.Object({
   query: Type.String(),
   maxResults: Type.Optional(Type.Number()),
   minScore: Type.Optional(Type.Number()),
+  scope: Type.Optional(Type.String()),
 });
 
 export const MemoryGetSchema = Type.Object({

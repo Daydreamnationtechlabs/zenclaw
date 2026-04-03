@@ -1,4 +1,8 @@
 import {
+  normalizeMemoryHierarchyConfig,
+  type MemoryHierarchyConfig,
+} from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import {
   DEFAULT_PI_COMPACTION_RESERVE_TOKENS_FLOOR,
   parseNonNegativeByteSize,
   resolveCronStyleNow,
@@ -10,35 +14,85 @@ import {
 export const DEFAULT_MEMORY_FLUSH_SOFT_TOKENS = 4000;
 export const DEFAULT_MEMORY_FLUSH_FORCE_TRANSCRIPT_BYTES = 2 * 1024 * 1024;
 
-const MEMORY_FLUSH_TARGET_HINT =
-  "Store durable memories only in memory/YYYY-MM-DD.md (create memory/ if needed).";
-const MEMORY_FLUSH_APPEND_ONLY_HINT =
-  "If memory/YYYY-MM-DD.md already exists, APPEND new content only and do not overwrite existing entries.";
-const MEMORY_FLUSH_READ_ONLY_HINT =
-  "Treat workspace bootstrap/reference files such as MEMORY.md, SOUL.md, TOOLS.md, and AGENTS.md as read-only during this flush; never overwrite, replace, or edit them.";
-const MEMORY_FLUSH_REQUIRED_HINTS = [
-  MEMORY_FLUSH_TARGET_HINT,
-  MEMORY_FLUSH_APPEND_ONLY_HINT,
-  MEMORY_FLUSH_READ_ONLY_HINT,
-];
+function createMemoryFlushTargetHint(relativePath: string): string {
+  const parentDir = relativePath.includes("/")
+    ? relativePath.slice(0, relativePath.lastIndexOf("/"))
+    : ".";
+  return `Store durable memories only in ${relativePath} (create ${parentDir}/ if needed).`;
+}
 
-export const DEFAULT_MEMORY_FLUSH_PROMPT = [
-  "Pre-compaction memory flush.",
-  MEMORY_FLUSH_TARGET_HINT,
-  MEMORY_FLUSH_READ_ONLY_HINT,
-  MEMORY_FLUSH_APPEND_ONLY_HINT,
-  "Do NOT create timestamped variant files (e.g., YYYY-MM-DD-HHMM.md); always use the canonical YYYY-MM-DD.md filename.",
-  `If nothing to store, reply with ${SILENT_REPLY_TOKEN}.`,
-].join(" ");
+function createMemoryFlushPromotionHint(params: {
+  relativePath: string;
+  layer1Path: string;
+}): string {
+  return `Only append to ${params.layer1Path} when promoting an evergreen routing summary; otherwise keep detailed facts in ${params.relativePath}.`;
+}
 
-export const DEFAULT_MEMORY_FLUSH_SYSTEM_PROMPT = [
-  "Pre-compaction memory flush turn.",
-  "The session is near auto-compaction; capture durable memories to disk.",
-  MEMORY_FLUSH_TARGET_HINT,
-  MEMORY_FLUSH_READ_ONLY_HINT,
-  MEMORY_FLUSH_APPEND_ONLY_HINT,
-  `You may reply, but usually ${SILENT_REPLY_TOKEN} is correct.`,
-].join(" ");
+function createMemoryFlushAppendOnlyHint(relativePath: string): string {
+  return `If ${relativePath} already exists, APPEND new content only and do not overwrite existing entries.`;
+}
+
+function createMemoryFlushReadOnlyHint(layer1Path: string): string {
+  return `Treat workspace bootstrap/reference files such as ${layer1Path}, SOUL.md, TOOLS.md, and AGENTS.md as read-only during this flush; never overwrite, replace, or edit them.`;
+}
+
+function buildMemoryFlushSafetyHints(params: {
+  relativePath: string;
+  layer1Path: string;
+  includePromotionHint: boolean;
+}): string[] {
+  const hints = [
+    createMemoryFlushTargetHint(params.relativePath),
+    createMemoryFlushAppendOnlyHint(params.relativePath),
+    createMemoryFlushReadOnlyHint(params.layer1Path),
+  ];
+  if (params.includePromotionHint) {
+    hints.splice(1, 0, createMemoryFlushPromotionHint(params));
+  }
+  return hints;
+}
+
+function createDefaultMemoryFlushPrompt(params: {
+  relativePath: string;
+  layer1Path: string;
+  includePromotionHint: boolean;
+}): string {
+  const hints = buildMemoryFlushSafetyHints(params);
+  return [
+    "Pre-compaction memory flush.",
+    ...hints,
+    "Do NOT create timestamped variant files (e.g., YYYY-MM-DD-HHMM.md); always use the canonical YYYY-MM-DD.md filename.",
+    `If nothing to store, reply with ${SILENT_REPLY_TOKEN}.`,
+  ].join(" ");
+}
+
+function createDefaultMemoryFlushSystemPrompt(params: {
+  relativePath: string;
+  layer1Path: string;
+  includePromotionHint: boolean;
+}): string {
+  return [
+    "Pre-compaction memory flush turn.",
+    "The session is near auto-compaction; capture durable memories to disk.",
+    ...buildMemoryFlushSafetyHints(params),
+    `You may reply, but usually ${SILENT_REPLY_TOKEN} is correct.`,
+  ].join(" ");
+}
+
+const DEFAULT_HIERARCHY = normalizeMemoryHierarchyConfig();
+const DEFAULT_DAILY_RELATIVE_PATH = `${DEFAULT_HIERARCHY.legacyDailyDir}/YYYY-MM-DD.md`;
+
+export const DEFAULT_MEMORY_FLUSH_PROMPT = createDefaultMemoryFlushPrompt({
+  relativePath: DEFAULT_DAILY_RELATIVE_PATH,
+  layer1Path: DEFAULT_HIERARCHY.layer1Path,
+  includePromotionHint: DEFAULT_HIERARCHY.consolidationEnabled,
+});
+
+export const DEFAULT_MEMORY_FLUSH_SYSTEM_PROMPT = createDefaultMemoryFlushSystemPrompt({
+  relativePath: DEFAULT_DAILY_RELATIVE_PATH,
+  layer1Path: DEFAULT_HIERARCHY.layer1Path,
+  includePromotionHint: DEFAULT_HIERARCHY.consolidationEnabled,
+});
 
 function formatDateStampInTimezone(nowMs: number, timezone: string): string {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -71,14 +125,35 @@ function ensureNoReplyHint(text: string): string {
   return `${text}\n\nIf no user-visible reply is needed, start with ${SILENT_REPLY_TOKEN}.`;
 }
 
-function ensureMemoryFlushSafetyHints(text: string): string {
+function ensureMemoryFlushSafetyHints(text: string, requiredHints: string[]): string {
   let next = text.trim();
-  for (const hint of MEMORY_FLUSH_REQUIRED_HINTS) {
+  for (const hint of requiredHints) {
     if (!next.includes(hint)) {
       next = next ? `${next}\n\n${hint}` : hint;
     }
   }
   return next;
+}
+
+function dedupeWriteTargets(
+  targets: Array<{ layer: "layer1" | "layer2"; relativePath: string }>,
+): Array<{ layer: "layer1" | "layer2"; relativePath: string }> {
+  const seen = new Set<string>();
+  const deduped: Array<{ layer: "layer1" | "layer2"; relativePath: string }> = [];
+  for (const target of targets) {
+    const key = `${target.layer}:${target.relativePath}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    deduped.push(target);
+  }
+  return deduped;
+}
+
+function resolveFlushHierarchy(cfg?: OpenClawConfig): MemoryHierarchyConfig {
+  const defaults = cfg?.agents?.defaults?.memorySearch;
+  return normalizeMemoryHierarchyConfig(defaults?.hierarchy);
 }
 
 function appendCurrentTimeLine(text: string, timeLine: string): string {
@@ -114,17 +189,43 @@ export function buildMemoryFlushPlan(
   const reserveTokensFloor =
     normalizeNonNegativeInt(cfg?.agents?.defaults?.compaction?.reserveTokensFloor) ??
     DEFAULT_PI_COMPACTION_RESERVE_TOKENS_FLOOR;
+  const hierarchy = resolveFlushHierarchy(cfg);
 
   const { timeLine, userTimezone } = resolveCronStyleNow(cfg ?? {}, nowMs);
   const dateStamp = formatDateStampInTimezone(nowMs, userTimezone);
-  const relativePath = `memory/${dateStamp}.md`;
+  const relativePath = `${hierarchy.legacyDailyDir}/${dateStamp}.md`;
+  const writeTargets = dedupeWriteTargets([
+    { layer: "layer2" as const, relativePath },
+    ...(hierarchy.consolidationEnabled
+      ? [{ layer: "layer1" as const, relativePath: hierarchy.layer1Path }]
+      : []),
+  ]);
+  const requiredHints = buildMemoryFlushSafetyHints({
+    relativePath: `${hierarchy.legacyDailyDir}/YYYY-MM-DD.md`,
+    layer1Path: hierarchy.layer1Path,
+    includePromotionHint: hierarchy.consolidationEnabled,
+  });
 
   const promptBase = ensureNoReplyHint(
-    ensureMemoryFlushSafetyHints(defaults?.prompt?.trim() || DEFAULT_MEMORY_FLUSH_PROMPT),
+    ensureMemoryFlushSafetyHints(
+      defaults?.prompt?.trim() ||
+        createDefaultMemoryFlushPrompt({
+          relativePath: `${hierarchy.legacyDailyDir}/YYYY-MM-DD.md`,
+          layer1Path: hierarchy.layer1Path,
+          includePromotionHint: hierarchy.consolidationEnabled,
+        }),
+      requiredHints,
+    ),
   );
   const systemPrompt = ensureNoReplyHint(
     ensureMemoryFlushSafetyHints(
-      defaults?.systemPrompt?.trim() || DEFAULT_MEMORY_FLUSH_SYSTEM_PROMPT,
+      defaults?.systemPrompt?.trim() ||
+        createDefaultMemoryFlushSystemPrompt({
+          relativePath: `${hierarchy.legacyDailyDir}/YYYY-MM-DD.md`,
+          layer1Path: hierarchy.layer1Path,
+          includePromotionHint: hierarchy.consolidationEnabled,
+        }),
+      requiredHints,
     ),
   );
 
@@ -135,5 +236,6 @@ export function buildMemoryFlushPlan(
     prompt: appendCurrentTimeLine(promptBase.replaceAll("YYYY-MM-DD", dateStamp), timeLine),
     systemPrompt: systemPrompt.replaceAll("YYYY-MM-DD", dateStamp),
     relativePath,
+    writeTargets,
   };
 }

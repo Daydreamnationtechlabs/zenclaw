@@ -14,13 +14,13 @@ export const buildPromptSection: MemoryPromptSectionBuilder = ({
   let toolGuidance: string;
   if (hasMemorySearch && hasMemoryGet) {
     toolGuidance =
-      "Before answering anything about prior work, decisions, dates, people, preferences, or todos: run memory_search on MEMORY.md + memory/*.md; then use memory_get to pull only the needed lines. If low confidence after search, say you checked.";
+      "Before answering anything about prior work, decisions, dates, people, preferences, or todos: run memory_search first. It routes through Layer 1 (MEMORY.md), fetches Layer 2 durable notes on demand, and only falls back to Layer 3 transcripts when needed or when you explicitly set scope=transcripts. Then use memory_get only for Layer 1 or Layer 2 files you actually need. If low confidence after search, say you checked.";
   } else if (hasMemorySearch) {
     toolGuidance =
-      "Before answering anything about prior work, decisions, dates, people, preferences, or todos: run memory_search on MEMORY.md + memory/*.md and answer from the matching results. If low confidence after search, say you checked.";
+      "Before answering anything about prior work, decisions, dates, people, preferences, or todos: run memory_search first. It routes through Layer 1 (MEMORY.md), fetches Layer 2 durable notes on demand, and only falls back to Layer 3 transcripts when needed or when you explicitly set scope=transcripts. If low confidence after search, say you checked.";
   } else {
     toolGuidance =
-      "Before answering anything about prior work, decisions, dates, people, preferences, or todos that already point to a specific memory file or note: run memory_get to pull only the needed lines. If low confidence after reading them, say you checked.";
+      "Before answering anything about prior work, decisions, dates, people, preferences, or todos that already point to a specific Layer 1 or Layer 2 memory file: run memory_get to pull only the needed lines. If low confidence after reading them, say you checked.";
   }
 
   const lines = ["## Memory Recall", toolGuidance];

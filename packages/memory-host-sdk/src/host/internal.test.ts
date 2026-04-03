@@ -155,6 +155,41 @@ describe("listMemoryFiles", () => {
     expect(files.some((file) => file.endsWith("note.wav"))).toBe(true);
     expect(files.some((file) => file.endsWith("ignore.bin"))).toBe(false);
   });
+
+  it("includes custom hierarchy roots without dropping legacy memory files", async () => {
+    const tmpDir = getTmpDir();
+    await fs.writeFile(path.join(tmpDir, "MEMORY.md"), "# Legacy routing");
+    await fs.mkdir(path.join(tmpDir, "notes"), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, "notes", "ROUTING.md"), "# Custom routing");
+    await fs.mkdir(path.join(tmpDir, "notes", "topics"), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, "notes", "topics", "project.md"), "# Topic");
+    await fs.mkdir(path.join(tmpDir, "memory"), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, "memory", "2026-01-01.md"), "# Legacy daily");
+
+    const files = await listMemoryFiles(tmpDir, undefined, undefined, {
+      layer1Path: "notes/ROUTING.md",
+      layer2Dir: "notes/topics",
+      legacyDailyDir: "memory",
+    });
+
+    expect(files.some((file) => file.endsWith("notes/ROUTING.md"))).toBe(true);
+    expect(files.some((file) => file.endsWith("notes/topics/project.md"))).toBe(true);
+    expect(files.some((file) => file.endsWith("memory/2026-01-01.md"))).toBe(true);
+    expect(files.some((file) => file.endsWith("MEMORY.md"))).toBe(true);
+  });
+
+  it("dedupes overlapping hierarchy directories when layer2 lives under legacyDailyDir", async () => {
+    const tmpDir = getTmpDir();
+    await fs.mkdir(path.join(tmpDir, "memory", "topics"), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, "memory", "topics", "project.md"), "# Topic");
+
+    const files = await listMemoryFiles(tmpDir, undefined, undefined, {
+      layer2Dir: "memory/topics",
+      legacyDailyDir: "memory",
+    });
+
+    expect(files.filter((file) => file.endsWith("memory/topics/project.md"))).toHaveLength(1);
+  });
 });
 
 describe("buildFileEntry", () => {
