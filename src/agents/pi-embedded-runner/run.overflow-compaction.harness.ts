@@ -66,6 +66,16 @@ export const mockedCompactDirect = mockedContextEngine.compact;
 export const mockedRunPostCompactionSideEffects = vi.fn(async () => {});
 export const mockedEnsureRuntimePluginsLoaded = vi.fn<(params?: unknown) => void>();
 export const mockedPrepareProviderRuntimeAuth = vi.fn(async () => undefined);
+export const mockedPrepareProviderExtraParams = vi.fn(
+  (params?: { context?: { extraParams?: unknown } }) =>
+    params?.context?.extraParams && typeof params.context.extraParams === "object"
+      ? (params.context.extraParams as Record<string, unknown>)
+      : undefined,
+);
+export const mockedResolveProviderCapabilitiesWithPlugin = vi.fn(() => undefined);
+export const mockedWrapProviderStreamFn = vi.fn(
+  (params?: { context?: { streamFn?: unknown } }) => params?.context?.streamFn,
+);
 export const mockedRunEmbeddedAttempt =
   vi.fn<(params: unknown) => Promise<EmbeddedRunAttemptResult>>();
 export const mockedRunContextEngineMaintenance = vi.fn(async () => undefined);
@@ -213,6 +223,19 @@ export function resetRunOverflowCompactionHarnessMocks(): void {
   mockedEnsureRuntimePluginsLoaded.mockReset();
   mockedPrepareProviderRuntimeAuth.mockReset();
   mockedPrepareProviderRuntimeAuth.mockResolvedValue(undefined);
+  mockedPrepareProviderExtraParams.mockReset();
+  mockedPrepareProviderExtraParams.mockImplementation(
+    (params?: { context?: { extraParams?: unknown } }) =>
+      params?.context?.extraParams && typeof params.context.extraParams === "object"
+        ? (params.context.extraParams as Record<string, unknown>)
+        : undefined,
+  );
+  mockedResolveProviderCapabilitiesWithPlugin.mockReset();
+  mockedResolveProviderCapabilitiesWithPlugin.mockReturnValue(undefined);
+  mockedWrapProviderStreamFn.mockReset();
+  mockedWrapProviderStreamFn.mockImplementation(
+    (params?: { context?: { streamFn?: unknown } }) => params?.context?.streamFn,
+  );
   mockedRunEmbeddedAttempt.mockReset();
   mockedRunContextEngineMaintenance.mockReset();
   mockedRunContextEngineMaintenance.mockResolvedValue(undefined);
@@ -334,6 +357,9 @@ export async function loadRunOverflowCompactionHarness(): Promise<{
 
   vi.doMock("../../plugins/provider-runtime.js", () => ({
     prepareProviderRuntimeAuth: mockedPrepareProviderRuntimeAuth,
+    prepareProviderExtraParams: mockedPrepareProviderExtraParams,
+    resolveProviderCapabilitiesWithPlugin: mockedResolveProviderCapabilitiesWithPlugin,
+    wrapProviderStreamFn: mockedWrapProviderStreamFn,
   }));
 
   vi.doMock("../auth-profiles.js", () => ({

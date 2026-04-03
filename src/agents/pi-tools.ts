@@ -234,6 +234,8 @@ export function createOpenClawCodingTools(options?: {
   trigger?: string;
   /** Relative workspace path that memory-triggered writes may append to. */
   memoryFlushWritePath?: string;
+  /** Canonical allowlist of relative workspace paths for memory-triggered append-only writes. */
+  memoryFlushWritePaths?: string[];
   agentDir?: string;
   workspaceDir?: string;
   /**
@@ -301,10 +303,20 @@ export function createOpenClawCodingTools(options?: {
   const execToolName = "exec";
   const sandbox = options?.sandbox?.enabled ? options.sandbox : undefined;
   const isMemoryFlushRun = options?.trigger === "memory";
-  if (isMemoryFlushRun && !options?.memoryFlushWritePath) {
-    throw new Error("memoryFlushWritePath required for memory-triggered tool runs");
+  const memoryFlushWritePaths = isMemoryFlushRun
+    ? Array.from(
+        new Set(
+          [options?.memoryFlushWritePath, ...(options?.memoryFlushWritePaths ?? [])].filter(
+            (value): value is string => typeof value === "string" && value.trim().length > 0,
+          ),
+        ),
+      )
+    : [];
+  if (isMemoryFlushRun && memoryFlushWritePaths.length === 0) {
+    throw new Error(
+      "memoryFlushWritePath or memoryFlushWritePaths required for memory-triggered tool runs",
+    );
   }
-  const memoryFlushWritePath = isMemoryFlushRun ? options.memoryFlushWritePath : undefined;
   const {
     agentId,
     globalPolicy,
@@ -573,7 +585,7 @@ export function createOpenClawCodingTools(options?: {
     }),
   ];
   const toolsForMemoryFlush =
-    isMemoryFlushRun && memoryFlushWritePath
+    isMemoryFlushRun && memoryFlushWritePaths.length > 0
       ? tools.flatMap((tool) => {
           if (!MEMORY_FLUSH_ALLOWED_TOOL_NAMES.has(tool.name)) {
             return [];
@@ -582,7 +594,7 @@ export function createOpenClawCodingTools(options?: {
             return [
               wrapToolMemoryFlushAppendOnlyWrite(tool, {
                 root: sandboxRoot ?? workspaceRoot,
-                relativePath: memoryFlushWritePath,
+                relativePaths: memoryFlushWritePaths,
                 containerWorkdir: sandbox?.containerWorkdir,
                 sandbox:
                   sandboxRoot && sandboxFsBridge

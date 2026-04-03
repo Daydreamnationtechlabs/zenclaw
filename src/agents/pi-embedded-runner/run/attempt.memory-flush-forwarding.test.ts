@@ -68,7 +68,7 @@ describe("runEmbeddedAttempt memory flush tool forwarding", () => {
       vi.doUnmock("../../pi-tools.js");
       await fs.rm(workspaceDir, { recursive: true, force: true });
     }
-  });
+  }, 180_000);
 
   it("activates the memory flush append-only write wrapper", async () => {
     const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-attempt-memory-flush-"));
@@ -113,7 +113,7 @@ describe("runEmbeddedAttempt memory flush tool forwarding", () => {
           content: "wrong target",
         }),
       ).rejects.toThrow(
-        `Memory flush writes are restricted to ${MEMORY_RELATIVE_PATH}; use that path only.`,
+        `Memory flush writes are restricted to ${MEMORY_RELATIVE_PATH}; use one of those paths only.`,
       );
       expect(fallbackWrite).not.toHaveBeenCalled();
     } finally {

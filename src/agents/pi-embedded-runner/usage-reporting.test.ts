@@ -158,12 +158,14 @@ describe("runEmbeddedPiAgent usage reporting", () => {
       runId: "run-memory-forwarding",
       trigger: "memory",
       memoryFlushWritePath: "memory/2026-03-10.md",
+      memoryFlushWritePaths: ["memory/2026-03-10.md"],
     });
 
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledWith(
       expect.objectContaining({
         trigger: "memory",
         memoryFlushWritePath: "memory/2026-03-10.md",
+        memoryFlushWritePaths: ["memory/2026-03-10.md"],
       }),
     );
   });

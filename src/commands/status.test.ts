@@ -304,6 +304,17 @@ vi.mock("../plugins/memory-runtime.js", () => ({
         requestedProvider: "openai",
         sources: ["memory"],
         sourceCounts: [{ source: "memory", files: 2, chunks: 3 }],
+        layerCounts: [
+          { layer: "layer1", files: 1, chunks: 1 },
+          { layer: "layer2", files: 1, chunks: 2 },
+        ],
+        hierarchy: {
+          layer1Path: "MEMORY.md",
+          layer2Dir: "memory/topics",
+          legacyDailyDir: "memory",
+          layer3Source: "sessions",
+          transcriptsFallbackOnly: true,
+        },
         cache: { enabled: true, entries: 10, maxEntries: 500 },
         fts: { enabled: true, available: true },
         vector: {

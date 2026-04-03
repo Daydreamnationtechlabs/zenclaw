@@ -410,7 +410,8 @@ export function resolveToolPathAgainstWorkspaceRoot(params: {
 
 type MemoryFlushAppendOnlyWriteOptions = {
   root: string;
-  relativePath: string;
+  relativePath?: string;
+  relativePaths?: string[];
   containerWorkdir?: string;
   sandbox?: {
     root: string;
@@ -504,10 +505,22 @@ export function wrapToolMemoryFlushAppendOnlyWrite(
   tool: AnyAgentTool,
   options: MemoryFlushAppendOnlyWriteOptions,
 ): AnyAgentTool {
-  const allowedAbsolutePath = path.resolve(options.root, options.relativePath);
+  const allowedRelativePaths = Array.from(
+    new Set(
+      [options.relativePath, ...(options.relativePaths ?? [])].filter((value): value is string =>
+        Boolean(value),
+      ),
+    ),
+  );
+  const allowedByAbsolutePath = new Map(
+    allowedRelativePaths.map(
+      (relativePath) => [path.resolve(options.root, relativePath), relativePath] as const,
+    ),
+  );
+  const allowedListText = allowedRelativePaths.join(", ");
   return {
     ...tool,
-    description: `${tool.description} During memory flush, this tool may only append to ${options.relativePath}.`,
+    description: `${tool.description} During memory flush, this tool may only append to ${allowedListText}.`,
     execute: async (toolCallId, args, signal, onUpdate) => {
       const normalized = normalizeToolParams(args);
       const record =
@@ -526,24 +539,25 @@ export function wrapToolMemoryFlushAppendOnlyWrite(
         root: options.root,
         containerWorkdir: options.containerWorkdir,
       });
-      if (resolvedPath !== allowedAbsolutePath) {
+      const matchedRelativePath = allowedByAbsolutePath.get(resolvedPath);
+      if (!matchedRelativePath) {
         throw new Error(
-          `Memory flush writes are restricted to ${options.relativePath}; use that path only.`,
+          `Memory flush writes are restricted to ${allowedListText}; use one of those paths only.`,
         );
       }
 
       await appendMemoryFlushContent({
-        absolutePath: allowedAbsolutePath,
+        absolutePath: resolvedPath,
         root: options.root,
-        relativePath: options.relativePath,
+        relativePath: matchedRelativePath,
         content,
         sandbox: options.sandbox,
         signal,
       });
       return {
-        content: [{ type: "text", text: `Appended content to ${options.relativePath}.` }],
+        content: [{ type: "text", text: `Appended content to ${matchedRelativePath}.` }],
         details: {
-          path: options.relativePath,
+          path: matchedRelativePath,
           appendOnly: true,
         },
       };

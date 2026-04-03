@@ -79,6 +79,48 @@ export type SessionTranscriptUsageSnapshot = {
 const TRANSCRIPT_OUTPUT_READ_BUFFER_TOKENS = 8192;
 const TRANSCRIPT_TAIL_CHUNK_BYTES = 64 * 1024;
 
+type MemoryFlushTargetState = {
+  size: number | null;
+  mtimeMs: number | null;
+};
+
+function snapshotMemoryFlushTargets(
+  workspaceDir: string,
+  relativePaths: string[],
+): Map<string, MemoryFlushTargetState> {
+  const snapshots = new Map<string, MemoryFlushTargetState>();
+  for (const relativePath of relativePaths) {
+    const absolutePath = `${workspaceDir}/${relativePath}`.replace(/\/+/g, "/");
+    try {
+      const stat = fs.statSync(absolutePath);
+      snapshots.set(relativePath, {
+        size: stat.size,
+        mtimeMs: Number.isFinite(stat.mtimeMs) ? stat.mtimeMs : null,
+      });
+    } catch {
+      snapshots.set(relativePath, { size: null, mtimeMs: null });
+    }
+  }
+  return snapshots;
+}
+
+function detectTouchedMemoryFlushTargets(params: {
+  before: Map<string, MemoryFlushTargetState>;
+  after: Map<string, MemoryFlushTargetState>;
+}): string[] {
+  const touched: string[] = [];
+  for (const [relativePath, beforeState] of params.before.entries()) {
+    const afterState = params.after.get(relativePath);
+    if (!afterState) {
+      continue;
+    }
+    if (beforeState.size !== afterState.size || beforeState.mtimeMs !== afterState.mtimeMs) {
+      touched.push(relativePath);
+    }
+  }
+  return touched;
+}
+
 function parseUsageFromTranscriptLine(line: string): ReturnType<typeof normalizeUsage> | undefined {
   const trimmed = line.trim();
   if (!trimmed) {
@@ -670,6 +712,13 @@ export async function runMemoryFlushIfNeeded(params: {
       nowMs: memoryFlushNowMs,
     }) ?? memoryFlushPlan;
   const memoryFlushWritePath = activeMemoryFlushPlan.relativePath;
+  const memoryFlushWritePaths = activeMemoryFlushPlan.writeTargets?.map(
+    (target) => target.relativePath,
+  ) ?? [memoryFlushWritePath];
+  const flushTargetStateBefore = snapshotMemoryFlushTargets(
+    params.followupRun.run.workspaceDir,
+    memoryFlushWritePaths,
+  );
   const flushSystemPrompt = [
     params.followupRun.run.extraSystemPrompt,
     activeMemoryFlushPlan.systemPrompt,
@@ -699,6 +748,7 @@ export async function runMemoryFlushIfNeeded(params: {
           silentExpected: true,
           trigger: "memory",
           memoryFlushWritePath,
+          memoryFlushWritePaths,
           prompt: activeMemoryFlushPlan.prompt,
           extraSystemPrompt: flushSystemPrompt,
           bootstrapPromptWarningSignaturesSeen,
@@ -756,7 +806,20 @@ export async function runMemoryFlushIfNeeded(params: {
         memoryFlushCompactionCount = nextCount;
       }
     }
-    if (params.storePath && params.sessionKey) {
+    const flushTargetStateAfter = snapshotMemoryFlushTargets(
+      params.followupRun.run.workspaceDir,
+      memoryFlushWritePaths,
+    );
+    const touchedFlushTargets = detectTouchedMemoryFlushTargets({
+      before: flushTargetStateBefore,
+      after: flushTargetStateAfter,
+    });
+    if (touchedFlushTargets.length === 0) {
+      logVerbose(
+        `memory flush finished without a confirmed canonical write: ${memoryFlushWritePaths.join(", ")}`,
+      );
+    }
+    if (params.storePath && params.sessionKey && touchedFlushTargets.length > 0) {
       try {
         const updatedEntry = await updateSessionStoreEntry({
           storePath: params.storePath,

@@ -323,6 +323,21 @@ export type AgentToolsConfig = {
 export type MemorySearchConfig = {
   /** Enable vector memory search (default: true). */
   enabled?: boolean;
+  /** Hierarchical memory layout and retrieval policy. */
+  hierarchy?: {
+    /** Always-loaded routing file (default: "MEMORY.md"). */
+    layer1Path?: string;
+    /** Curated topic directory searched after Layer 1 routing (default: "memory/topics"). */
+    layer2Dir?: string;
+    /** Legacy durable note directory kept readable during migration (default: "memory"). */
+    legacyDailyDir?: string;
+    /** Search transcripts only as fallback by default (default: true). */
+    transcriptsFallbackOnly?: boolean;
+    /** Query hints that should allow transcript fallback sooner. */
+    recencyTerms?: string[];
+    /** Allow background consolidation after successful writes (default: true). */
+    consolidationEnabled?: boolean;
+  };
   /** Sources to index and search (default: ["memory"]). */
   sources?: Array<"memory" | "sessions">;
   /** Extra paths to include in memory search (directories or .md files). */

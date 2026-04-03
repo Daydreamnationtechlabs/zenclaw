@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/config.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
+import type { MemoryLayer } from "../plugin-sdk/memory-core-host-engine-storage.js";
 import type {
   MemoryEmbeddingProbeResult,
   MemoryProviderStatus,
@@ -18,6 +19,10 @@ export type MemoryFlushPlan = {
   prompt: string;
   systemPrompt: string;
   relativePath: string;
+  writeTargets?: Array<{
+    layer: Extract<MemoryLayer, "layer1" | "layer2">;
+    relativePath: string;
+  }>;
 };
 
 export type MemoryFlushPlanResolver = (params: {

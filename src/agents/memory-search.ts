@@ -4,6 +4,10 @@ import type { OpenClawConfig, MemorySearchConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import {
+  normalizeMemoryHierarchyConfig,
+  type MemoryHierarchyConfig,
+} from "../plugin-sdk/memory-core-host-engine-storage.js";
+import {
   isMemoryMultimodalEnabled,
   normalizeMemoryMultimodalSettings,
   type MemoryMultimodalSettings,
@@ -14,6 +18,7 @@ import { resolveAgentConfig } from "./agent-scope.js";
 
 export type ResolvedMemorySearchConfig = {
   enabled: boolean;
+  hierarchy: MemoryHierarchyConfig;
   sources: Array<"memory" | "sessions">;
   extraPaths: string[];
   multimodal: MemoryMultimodalSettings;
@@ -148,6 +153,16 @@ function mergeConfig(
   const sessionMemory =
     overrides?.experimental?.sessionMemory ?? defaults?.experimental?.sessionMemory ?? false;
   const provider = overrides?.provider ?? defaults?.provider ?? "auto";
+  const hierarchy = normalizeMemoryHierarchyConfig({
+    layer1Path: overrides?.hierarchy?.layer1Path ?? defaults?.hierarchy?.layer1Path,
+    layer2Dir: overrides?.hierarchy?.layer2Dir ?? defaults?.hierarchy?.layer2Dir,
+    legacyDailyDir: overrides?.hierarchy?.legacyDailyDir ?? defaults?.hierarchy?.legacyDailyDir,
+    transcriptsFallbackOnly:
+      overrides?.hierarchy?.transcriptsFallbackOnly ?? defaults?.hierarchy?.transcriptsFallbackOnly,
+    recencyTerms: overrides?.hierarchy?.recencyTerms ?? defaults?.hierarchy?.recencyTerms,
+    consolidationEnabled:
+      overrides?.hierarchy?.consolidationEnabled ?? defaults?.hierarchy?.consolidationEnabled,
+  });
   const primaryAdapter = provider === "auto" ? undefined : getMemoryEmbeddingProvider(provider);
   const defaultRemote = defaults?.remote;
   const overrideRemote = overrides?.remote;
@@ -314,6 +329,7 @@ function mergeConfig(
   const postCompactionForce = sync.sessions.postCompactionForce;
   return {
     enabled,
+    hierarchy,
     sources,
     extraPaths,
     multimodal,

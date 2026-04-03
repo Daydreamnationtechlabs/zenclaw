@@ -440,6 +440,50 @@ export async function statusCommand(
       ? `${summary.sessions.paths.length} stores`
       : (summary.sessions.paths[0] ?? "unknown");
 
+  const formatMemoryLayerSummary = (
+    layerCounts:
+      | Array<{ layer: "layer1" | "layer2" | "layer3"; files: number; chunks: number }>
+      | undefined,
+  ) => {
+    if (!layerCounts?.length) {
+      return null;
+    }
+    const orderedLayers = ["layer1", "layer2", "layer3"] as const;
+    const labels = {
+      layer1: "l1",
+      layer2: "l2",
+      layer3: "l3",
+    } as const;
+    const parts = orderedLayers
+      .map((layer) => layerCounts.find((entry) => entry.layer === layer))
+      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+      .map((entry) => `${labels[entry.layer]} ${entry.files}f/${entry.chunks}c`);
+    return parts.length > 0 ? `layers ${parts.join(", ")}` : null;
+  };
+
+  const formatMemoryHierarchySummary = (
+    hierarchy:
+      | {
+          layer1Path: string;
+          layer2Dir: string;
+          legacyDailyDir: string;
+          layer3Source: "memory" | "sessions" | null;
+          transcriptsFallbackOnly: boolean;
+        }
+      | undefined,
+  ) => {
+    if (!hierarchy) {
+      return null;
+    }
+    const layer3Label =
+      hierarchy.layer3Source === "sessions"
+        ? hierarchy.transcriptsFallbackOnly
+          ? "sessions fallback"
+          : "sessions"
+        : (hierarchy.layer3Source ?? "disabled");
+    return `hierarchy ${hierarchy.layer1Path} -> ${hierarchy.layer2Dir} -> ${layer3Label}`;
+  };
+
   const memoryValue = (() => {
     if (!memoryPlugin.enabled) {
       const suffix = memoryPlugin.reason ? ` (${memoryPlugin.reason})` : "";
@@ -454,6 +498,14 @@ export async function statusCommand(
     parts.push(`${memory.files} files · ${memory.chunks} chunks${dirtySuffix}`);
     if (memory.sources?.length) {
       parts.push(`sources ${memory.sources.join(", ")}`);
+    }
+    const layerSummary = formatMemoryLayerSummary(memory.layerCounts);
+    if (layerSummary) {
+      parts.push(layerSummary);
+    }
+    const hierarchySummary = formatMemoryHierarchySummary(memory.hierarchy);
+    if (hierarchySummary) {
+      parts.push(hierarchySummary);
     }
     if (memoryPlugin.slot) {
       parts.push(`plugin ${memoryPlugin.slot}`);

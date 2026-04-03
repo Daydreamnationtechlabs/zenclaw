@@ -91,6 +91,48 @@ describe("scanStatusJsonFast", () => {
     });
   });
 
+  it("includes hierarchy metadata in the memory snapshot when --all is requested", async () => {
+    mocks.getMemorySearchManager.mockResolvedValueOnce({
+      manager: {
+        probeVectorAvailability: vi.fn(async () => true),
+        status: vi.fn(() => ({
+          files: 2,
+          chunks: 3,
+          dirty: false,
+          layerCounts: [
+            { layer: "layer1", files: 1, chunks: 1 },
+            { layer: "layer2", files: 1, chunks: 2 },
+          ],
+          hierarchy: {
+            layer1Path: "MEMORY.md",
+            layer2Dir: "memory/topics",
+            legacyDailyDir: "memory",
+            layer3Source: "sessions",
+            transcriptsFallbackOnly: true,
+          },
+        })),
+        close: vi.fn(async () => {}),
+      },
+    });
+
+    const result = await scanStatusJsonFast({ all: true }, {} as never);
+
+    expect(result.memory).toEqual(
+      expect.objectContaining({
+        agentId: "main",
+        layerCounts: [
+          { layer: "layer1", files: 1, chunks: 1 },
+          { layer: "layer2", files: 1, chunks: 2 },
+        ],
+        hierarchy: expect.objectContaining({
+          layer1Path: "MEMORY.md",
+          layer2Dir: "memory/topics",
+          transcriptsFallbackOnly: true,
+        }),
+      }),
+    );
+  });
+
   it("skips gateway and update probes on cold-start status --json", async () => {
     await withTemporaryEnv(
       {
